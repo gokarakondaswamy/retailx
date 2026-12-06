@@ -40,5 +40,16 @@ public class ProductOfferController {
         return ResponseEntity.ok(response);
 
     }
+    @PostMapping("/batch")
+    public ResponseEntity<BatchProductOfferResponse> BatchProductOffer(@Valid @RequestBody BatchProductOfferRequest request){
+        BatchProductOfferResponse response=productOfferService.getBatchProductOffer(request);
+        return ResponseEntity.ok(response);
+
+    }
+    @PostMapping("/check")
+    public ResponseEntity<String> BatchProductOffer(){
+        return ResponseEntity.ok("sucess");
+
+    }
 
 }

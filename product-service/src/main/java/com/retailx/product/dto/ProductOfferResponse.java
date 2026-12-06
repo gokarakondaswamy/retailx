@@ -12,6 +12,15 @@ public class ProductOfferResponse {
     private Long vendorId;
     private BigDecimal price;
     private OfferStatus status;
+    private Long offerId;
+
+    public Long getOfferId() {
+        return offerId;
+    }
+
+    public void setOfferId(Long offerId) {
+        this.offerId = offerId;
+    }
 
     public Long getProductId() {
         return productId;
