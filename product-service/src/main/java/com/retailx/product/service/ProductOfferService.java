@@ -112,6 +112,7 @@ public class ProductOfferService {
         response.setDescription(offer.getProduct().getDescription());
         response.setPrice(offer.getPrice());
         response.setVendorId(offer.getVendorId());
+        response.setOfferId(offer.getId());
         return  response;
     }
 

@@ -1,29 +1,38 @@
 package com.retailx.orderservice.service;
 
 import com.retailx.common.enums.OrderStatus;
+import com.retailx.orderservice.client.ProductServiceClient;
 import com.retailx.orderservice.constants.OrderConstants;
 import com.retailx.orderservice.dto.*;
 import com.retailx.orderservice.entity.Order;
 import com.retailx.orderservice.entity.OrderItem;
 import com.retailx.orderservice.entity.ShippingAddress;
 import com.retailx.orderservice.exception.IdempotencyConflictException;
+import com.retailx.orderservice.exception.InvalidProductServiceResponseException;
 import com.retailx.orderservice.repository.OrderRepository;
+import com.retailx.orderservice.exception.DuplicateCheckoutOfferException;
 import org.springframework.stereotype.Service;
 
 import java.util.*;
+import java.util.stream.Collectors;
 
 @Service
 public class OrderService {
 
     private final OrderRepository orderRepository;
+    private final ProductServiceClient productServiceClient;
 
-    public OrderService(OrderRepository orderRepository){
+    public OrderService(OrderRepository orderRepository,ProductServiceClient productServiceClient){
         this.orderRepository=orderRepository;
+        this.productServiceClient=productServiceClient;
     }
 
     public OrderResponse checkout(CheckoutRequest request,String idempotencyKey){
+        validateUniqueOfferIds(request);
         Optional<Order> order=orderRepository.findByIdempotencyKey(idempotencyKey);
+
         OrderResponse response = new OrderResponse();
+
 
         if(order.isEmpty()){
             Long customerId = request.getCustomerId();
@@ -47,6 +56,61 @@ public class OrderService {
             else{
                 throw new IdempotencyConflictException(
                         OrderConstants.IDEMPOTENCY_CONFLICT
+                );
+            }
+        }
+
+        List<Long>offerIds=request.getItems().stream().map(OrderItemRequest :: getOfferId).toList();
+
+        Set<Long> requestedOfferIds = new HashSet<>(offerIds);
+
+        BatchProductOfferRequest productRequest= new BatchProductOfferRequest();
+
+        productRequest.setOfferIds(offerIds);
+
+        BatchProductOfferResponse productOfferResponse= productServiceClient.getBatchProductOffers(productRequest);
+
+        if (productOfferResponse == null || productOfferResponse.getOffers() == null){
+            throw new InvalidProductServiceResponseException(
+                   OrderConstants.INVALID_RESPONSE
+            );
+        }
+        if(productOfferResponse.getOffers().contains(null)){
+            throw new InvalidProductServiceResponseException(
+                    OrderConstants.INVALID_RESPONSE
+            );
+        }
+        Set<Long> returnedOfferIds = productOfferResponse.getOffers().stream().map(ProductOfferResponse::getOfferId).collect(Collectors.toSet());
+
+        if(returnedOfferIds.contains(null)){
+            throw new InvalidProductServiceResponseException(
+                    OrderConstants.INVALID_RESPONSE
+            );
+        }
+
+        if (returnedOfferIds.size() != offerIds.size()) {
+            throw new InvalidProductServiceResponseException(
+                    OrderConstants.INVALID_RESPONSE
+            );
+        }
+
+        if(productOfferResponse.getOffers().size()!= returnedOfferIds.size()){
+            throw new InvalidProductServiceResponseException(
+                    OrderConstants.DUPLICATE_RESPONSE_OFFER_IDS
+            );
+        }
+
+        if (!returnedOfferIds.containsAll(requestedOfferIds)
+                || !requestedOfferIds.containsAll(returnedOfferIds)) {
+            throw new InvalidProductServiceResponseException(
+                    OrderConstants.INVALID_RESPONSE
+            );
+        }
+
+        for(Long id:offerIds){
+            if(!returnedOfferIds.contains(id)){
+                throw new InvalidProductServiceResponseException(
+                        String.format(OrderConstants.MISSING_OFFER,id)
                 );
             }
         }
@@ -109,6 +173,18 @@ public class OrderService {
         response.setUpdatedAt(orderResp.getUpdatedAt());
 
         return  response;
+
+    }
+    private void validateUniqueOfferIds(CheckoutRequest request){
+        Set<Long> offerIds=new HashSet<>();
+        for(OrderItemRequest item: request.getItems()){
+            offerIds.add(item.getOfferId());
+        }
+        if(offerIds.size()!=request.getItems().size()){
+            throw  new DuplicateCheckoutOfferException(
+                    OrderConstants.DUPLICATE_OFFER_IDS
+            );
+        }
 
     }
 }

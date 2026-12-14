@@ -14,8 +14,7 @@ public class CheckoutRequest {
     @Positive
     private  Long customerId;
 
-    @NotNull
-    @Size(min = 1)
+    @NotEmpty
     @Valid
     private List<OrderItemRequest> items;
 
