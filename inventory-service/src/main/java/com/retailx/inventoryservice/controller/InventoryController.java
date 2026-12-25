@@ -3,7 +3,8 @@ package com.retailx.inventoryservice.controller;
 import com.retailx.common.dto.ApiResponse;
 import com.retailx.inventoryservice.constants.InventoryConstants;
 import com.retailx.inventoryservice.dto.InventoryReservationResponse;
-import com.retailx.inventoryservice.dto.ReserveInventoryRequest;
+import com.retailx.inventoryservice.dto.InventoryReserveBatchResponse;
+import com.retailx.inventoryservice.dto.ReserveInventoryBatchRequest;
 import com.retailx.inventoryservice.enums.ReservationStatus;
 import com.retailx.inventoryservice.service.InventoryService;
 import jakarta.validation.Valid;
@@ -75,16 +76,15 @@ public class InventoryController {
 
 
     @PostMapping("/reservations")
-    public ResponseEntity<ApiResponse<InventoryReservationResponse>> reserveInventory(@Valid @RequestBody ReserveInventoryRequest request){
+    public ResponseEntity<ApiResponse<InventoryReserveBatchResponse>> reserveInventory(@Valid @RequestBody ReserveInventoryBatchRequest request){
 
-        InventoryReservationResponse response = inventoryService.reserveInventory(request);
-        ApiResponse<InventoryReservationResponse> apiResponse =
+        InventoryReserveBatchResponse response = inventoryService.reserveInventory(request);
+        ApiResponse<InventoryReserveBatchResponse> apiResponse =
                 new ApiResponse<>(
                         true,
                         String.format(
                                 InventoryConstants.RESERVATION_CREATED,
-                                response.getOrderId(),
-                                response.getOfferId()
+                                response.getOrderId()
                         ),
                         response
                 );

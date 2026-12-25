@@ -13,4 +13,6 @@ public interface InventoryRepository extends JpaRepository<Inventory, Long> {
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("SELECT i FROM Inventory i WHERE i.offerId = :offerId")
     Optional<Inventory> findByOfferIdForUpdate(@Param("offerId") Long offerId);
+
+
 }

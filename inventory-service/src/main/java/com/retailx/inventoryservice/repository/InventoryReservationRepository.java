@@ -25,4 +25,6 @@ public interface InventoryReservationRepository extends JpaRepository<InventoryR
             LocalDateTime expiresAt,
             Pageable pageable
     );
+
+    List<InventoryReservation> findAllByOrderId(Long orderId);
 }

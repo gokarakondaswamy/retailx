@@ -7,12 +7,15 @@ import com.retailx.orderservice.dto.*;
 import com.retailx.orderservice.entity.Order;
 import com.retailx.orderservice.entity.OrderItem;
 import com.retailx.orderservice.entity.ShippingAddress;
+import com.retailx.orderservice.enums.OfferStatus;
 import com.retailx.orderservice.exception.IdempotencyConflictException;
 import com.retailx.orderservice.exception.InvalidProductServiceResponseException;
 import com.retailx.orderservice.repository.OrderRepository;
 import com.retailx.orderservice.exception.DuplicateCheckoutOfferException;
 import org.springframework.stereotype.Service;
 
+import java.math.BigDecimal;
+import java.time.LocalDateTime;
 import java.util.*;
 import java.util.stream.Collectors;
 
@@ -31,34 +34,27 @@ public class OrderService {
         validateUniqueOfferIds(request);
         Optional<Order> order=orderRepository.findByIdempotencyKey(idempotencyKey);
 
-        OrderResponse response = new OrderResponse();
+        Order newOrder= new Order();
 
+        if (order.isPresent()) {
+            if (isSameRequest(order.get(), request)) {
+                return toOrderResponse(order.get());
+            }
 
-        if(order.isEmpty()){
+            throw new IdempotencyConflictException(
+                    OrderConstants.IDEMPOTENCY_CONFLICT
+            );
+        }
+
             Long customerId = request.getCustomerId();
-            List<OrderItemRequest> items = request.getItems();
             ShippingAddressRequest address= request.getAddress();
             ShippingAddress shippingAddress = new ShippingAddress();
             shippingAddress.setCity(address.getCity());
             shippingAddress.setPostalCode(address.getPostalCode());
-            Order newOrder= new Order();
             newOrder.setCustomerId(customerId);
             newOrder.setIdempotencyKey(idempotencyKey);
             newOrder.setStatus(OrderStatus.PENDING);
             newOrder.setShippingAddress(shippingAddress);
-        }
-        else{
-            if(isSameRequest(order.get(),request)){
-
-                return toOrderResponse(order.get());
-
-            }
-            else{
-                throw new IdempotencyConflictException(
-                        OrderConstants.IDEMPOTENCY_CONFLICT
-                );
-            }
-        }
 
         List<Long>offerIds=request.getItems().stream().map(OrderItemRequest :: getOfferId).toList();
 
@@ -88,11 +84,7 @@ public class OrderService {
             );
         }
 
-        if (returnedOfferIds.size() != offerIds.size()) {
-            throw new InvalidProductServiceResponseException(
-                    OrderConstants.INVALID_RESPONSE
-            );
-        }
+
 
         if(productOfferResponse.getOffers().size()!= returnedOfferIds.size()){
             throw new InvalidProductServiceResponseException(
@@ -107,14 +99,10 @@ public class OrderService {
             );
         }
 
-        for(Long id:offerIds){
-            if(!returnedOfferIds.contains(id)){
-                throw new InvalidProductServiceResponseException(
-                        String.format(OrderConstants.MISSING_OFFER,id)
-                );
-            }
-        }
-        return response;
+        validateProductOffers(productOfferResponse.getOffers());
+        buildOrderItems(newOrder,request,productOfferResponse.getOffers());
+        Order savedOrder =orderRepository.save(newOrder);
+        return toOrderResponse(savedOrder);
 
     }
     private boolean isSameRequest(Order existingOrder, CheckoutRequest request) {
@@ -186,5 +174,53 @@ public class OrderService {
             );
         }
 
+    }
+    private void buildOrderItems(  Order order, CheckoutRequest request, List<ProductOfferResponse> offers ) {
+
+        Map<Long,OrderItemRequest> itemRequestMap= request
+                                                    .getItems()
+                                                    .stream()
+                                                    .collect(Collectors.toMap(
+                                                            OrderItemRequest::getOfferId,
+                                                            item -> item));
+        BigDecimal totalAmount= BigDecimal.ZERO;
+        for(ProductOfferResponse offerResponse:offers){
+            OrderItemRequest itemRequest = itemRequestMap.get(offerResponse.getOfferId());
+            OrderItem orderItem= new OrderItem();
+            orderItem.setOfferId(offerResponse.getOfferId());
+            orderItem.setProductId(offerResponse.getProductId());
+            orderItem.setProductName(offerResponse.getProductName());
+            orderItem.setUnitPriceAtPurchase(offerResponse.getPrice());
+            orderItem.setVendorId(offerResponse.getVendorId());
+            orderItem.setQuantity(itemRequest.getQuantity());
+            BigDecimal  quanity=BigDecimal.valueOf( itemRequest.getQuantity());
+            BigDecimal price=offerResponse.getPrice();
+            BigDecimal itemTotal=(quanity).multiply(price);
+            orderItem.setItemTotal(itemTotal);
+            order.addItem(orderItem);
+            totalAmount = (totalAmount).add(itemTotal);
+        }
+        order.onCreate();
+        order.setTotalAmount(totalAmount);
+
+    }
+    private void validateProductOffers(List<ProductOfferResponse> offers) {
+
+        for (ProductOfferResponse offerResponse : offers) {
+
+            if (offerResponse.getOfferId() == null
+                    || offerResponse.getProductId() == null
+                    || offerResponse.getProductName() == null
+                    || offerResponse.getProductName().isBlank()
+                    || offerResponse.getVendorId() == null
+                    || offerResponse.getPrice() == null
+                    || offerResponse.getPrice().compareTo(BigDecimal.ZERO) <= 0
+                    || offerResponse.getStatus() != OfferStatus.ACTIVE) {
+
+                throw new InvalidProductServiceResponseException(
+                        OrderConstants.INVALID_RESPONSE
+                );
+            }
+        }
     }
 }

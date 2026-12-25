@@ -2,6 +2,8 @@ package com.retailx.inventoryservice.service;
 
 import com.retailx.inventoryservice.constants.InventoryConstants;
 import com.retailx.inventoryservice.dto.InventoryReservationResponse;
+import com.retailx.inventoryservice.dto.InventoryReserveBatchResponse;
+import com.retailx.inventoryservice.dto.ReserveInventoryBatchRequest;
 import com.retailx.inventoryservice.dto.ReserveInventoryRequest;
 import com.retailx.inventoryservice.entity.Inventory;
 import com.retailx.inventoryservice.entity.InventoryReservation;
@@ -13,6 +15,9 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
+import java.util.*;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 @Service
 public class InventoryService {
@@ -24,72 +29,107 @@ public class InventoryService {
     }
 
     @Transactional
-    public InventoryReservationResponse  reserveInventory(ReserveInventoryRequest request) {
+    public InventoryReserveBatchResponse  reserveInventory(ReserveInventoryBatchRequest request) {
+        Set<Long> uniqueOfferIds = request.getItems().stream().map(ReserveInventoryRequest :: getOfferId).collect(Collectors.toSet());
+        if(uniqueOfferIds.size() != request.getItems().size()){
+            throw new DuplicateReservationException(
+                    InventoryConstants.DUPLICATE_OFFER_IDS
+            );
+        }
+        List<InventoryReservation> existingReservations  = inventoryReservationRepository.findAllByOrderId( request.getOrderId());
+        Map<Long, InventoryReservation> reservationMap =   existingReservations.stream()
+                .collect(Collectors.toMap(
+                        InventoryReservation::getOfferId,
+                        Function.identity()
+                ));
 
-        Inventory inventory = inventoryRepository
-                .findByOfferIdForUpdate(request.getOfferId())
-                .orElseThrow(
-                        () -> new InventoryNotFoundException(
-                                String.format(
-                                        InventoryConstants.INVENTORY_NOT_FOUND,
-                                        request.getOfferId()
-                                )
+        List<ReserveInventoryRequest> reserveInventoryRequestList =
+                request.getItems().stream()
+                        .sorted(Comparator.comparing(ReserveInventoryRequest::getOfferId))
+                        .toList();
+        InventoryReserveBatchResponse response=new InventoryReserveBatchResponse();
+        response.setOrderId(request.getOrderId());
+        Map<Long, Inventory> inventoryMap = new HashMap<>();
+        for(ReserveInventoryRequest inventoryRequest:reserveInventoryRequestList) {
+            Inventory inventory = inventoryRepository
+                    .findByOfferIdForUpdate(inventoryRequest.getOfferId())
+                    .orElseThrow(
+                            () -> new InventoryNotFoundException(
+                                    String.format(
+                                            InventoryConstants.INVENTORY_NOT_FOUND,
+                                            inventoryRequest.getOfferId()
+                                    )
+                            )
+                    );
+
+            inventoryMap.put(inventoryRequest.getOfferId(), inventory);
+        }
+        if (!reservationMap.isEmpty()) {
+            if (validateExistingReservations(reserveInventoryRequestList, reservationMap)) {
+
+                response.setOrderId(request.getOrderId());
+
+                for (ReserveInventoryRequest item : reserveInventoryRequestList) {
+                    InventoryReservation existing =
+                            reservationMap.get(item.getOfferId());
+
+                    response.addItem(new InventoryReservationResponse(
+                            existing.getOrderId(),
+                            existing.getOfferId(),
+                            existing.getStatus()
+                    ));
+                }
+
+                return response;
+            }
+        }
+        for(ReserveInventoryRequest inventoryRequest:reserveInventoryRequestList) {
+            Inventory inventory = inventoryMap.get(inventoryRequest.getOfferId());
+            int availableQuantity =
+                    inventory.getTotalQuantity() - inventory.getReservedQuantity();
+
+            if (availableQuantity < inventoryRequest.getQuantity()) {
+                throw new InsufficientStockException(
+                        String.format(
+                                InventoryConstants.INSUFFICIENT_STOCK,
+                                inventoryRequest.getOfferId(),
+                                inventoryRequest.getQuantity(),
+                                availableQuantity
                         )
                 );
+            }
+        }
+        for(ReserveInventoryRequest inventoryRequest:reserveInventoryRequestList) {
+            Inventory inventory = inventoryMap.get(inventoryRequest.getOfferId());
+            inventory.setReservedQuantity(
+                    inventory.getReservedQuantity() + inventoryRequest.getQuantity()
+            );
 
-        boolean exists =
-                inventoryReservationRepository.existsByOrderIdAndOfferId(
-                        request.getOrderId(),
-                        request.getOfferId()
-                );
-
-        if (exists) {
-            throw new DuplicateReservationException(
-                    String.format(
-                            InventoryConstants.RESERVATION_ALREADY_EXISTS,
-                            request.getOrderId(),
-                            request.getOfferId()
+            InventoryReservation inventoryReservation= new InventoryReservation();
+            inventoryReservation.setInventory(inventory);
+            inventoryReservation.setOfferId(inventoryRequest.getOfferId());
+            inventoryReservation.setOrderId(request.getOrderId());
+            inventoryReservation.setQuantity(inventoryRequest.getQuantity());
+            inventoryReservation.setStatus(ReservationStatus.RESERVED);
+            LocalDateTime createdAt = LocalDateTime.now();
+            inventoryReservation.setCreatedAt(createdAt);
+            inventoryReservation.setExpiresAt(
+                    createdAt.plusMinutes(
+                            InventoryConstants.RESERVATION_EXPIRY_MINUTES
                     )
             );
-        }
-
-        int availableQuantity =
-                inventory.getTotalQuantity() - inventory.getReservedQuantity();
-
-        if (availableQuantity < request.getQuantity()) {
-            throw new InsufficientStockException(
-                    String.format(
-                            InventoryConstants.INSUFFICIENT_STOCK,
-                            request.getOfferId(),
-                            request.getQuantity(),
-                            availableQuantity
+            InventoryReservation savedReservation = inventoryReservationRepository.save(inventoryReservation);
+            response.addItem(new InventoryReservationResponse(
+                    savedReservation.getOrderId(),
+                    savedReservation.getOfferId(),
+                    savedReservation.getStatus()
                     )
-            );
+                    );
+
         }
 
-        inventory.setReservedQuantity(
-                inventory.getReservedQuantity() + request.getQuantity()
-        );
 
-        InventoryReservation inventoryReservation= new InventoryReservation();
-        inventoryReservation.setInventory(inventory);
-        inventoryReservation.setOfferId(request.getOfferId());
-        inventoryReservation.setOrderId(request.getOrderId());
-        inventoryReservation.setQuantity(request.getQuantity());
-        inventoryReservation.setStatus(ReservationStatus.RESERVED);
-        LocalDateTime createdAt = LocalDateTime.now();
-        inventoryReservation.setCreatedAt(createdAt);
-        inventoryReservation.setExpiresAt(
-                createdAt.plusMinutes(
-                        InventoryConstants.RESERVATION_EXPIRY_MINUTES
-                )
-        );
-       InventoryReservation savedReservation = inventoryReservationRepository.save(inventoryReservation);
-        return new InventoryReservationResponse(
-                   savedReservation.getOrderId(),
-                   savedReservation.getOfferId(),
-                  savedReservation.getStatus()
-        );
+        return response;
 
     }
 
@@ -325,6 +365,36 @@ public class InventoryService {
 
         return response;
 
+    }
+    public boolean validateExistingReservations(
+            List<ReserveInventoryRequest> requestList,
+            Map<Long, InventoryReservation> reservationMap) {
+
+        if (requestList.size() != reservationMap.size()) {
+            throw new InventoryConsistencyException(
+                  String.format(
+                          InventoryConstants.RESERVATION_ALREADY_EXISTS
+                  )
+            );
+        }
+
+        for (ReserveInventoryRequest inventory : requestList) {
+
+            InventoryReservation existingInventory =
+                    reservationMap.get(inventory.getOfferId());
+
+            if (existingInventory == null ||
+                    !inventory.getQuantity().equals(existingInventory.getQuantity()) ||
+                    existingInventory.getStatus() != ReservationStatus.RESERVED) {
+                System.out.println("@@@@@@@@@@@@@@@");
+
+                throw new InventoryConsistencyException(
+                        InventoryConstants.RESERVATION_ALREADY_EXISTS
+                );
+            }
+        }
+
+        return true;
     }
 
 }

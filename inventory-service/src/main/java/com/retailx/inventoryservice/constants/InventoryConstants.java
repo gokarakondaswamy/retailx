@@ -8,7 +8,7 @@ public class InventoryConstants {
             "Inventory not found for offerId: %d";
 
     public static final String RESERVATION_ALREADY_EXISTS =
-            "Reservation already exists for orderId: %d and offerId: %d";
+            "Reservation already exists ";
     public static final String INSUFFICIENT_STOCK =
             "Insufficient stock for offerId: %d. Requested: %d, Available: %d";
     public static final String RESERVATION_NOT_FOUND =
@@ -42,7 +42,7 @@ public class InventoryConstants {
             "Inventory inconsistency for offerId: %d. Total: %d, Reserved: %d, Reservation: %d";
 
     public static final String RESERVATION_CREATED =
-            "Inventory reserved for orderId: %d and offerId: %d";
+            "Inventory reserved for orderId: %d";
 
     public static final String INTERNAL_SERVER_ERROR =
             "An unexpected internal server error occurred";
@@ -50,5 +50,9 @@ public class InventoryConstants {
     public static final long RESERVATION_EXPIRY_MINUTES = 15;
 
     public static final int RESERVATION_EXPIRY_BATCH_SIZE = 100;
+
+    public static final String DUPLICATE_OFFER_IDS =
+            "Duplicate offer IDs are not allowed in an inventory reservation batch";
+
 
 }

@@ -5,6 +5,7 @@ import jakarta.persistence.*;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.List;
 
 @Entity
@@ -32,7 +33,7 @@ public class Order {
     @OneToMany(mappedBy = "order",
             cascade = CascadeType.PERSIST
     )
-    private List<OrderItem> items;
+    private List<OrderItem> items = new ArrayList<>();
 
     public Long getOrderId() {
         return orderId;
@@ -104,5 +105,20 @@ public class Order {
 
     public void setItems(List<OrderItem> items) {
         this.items = items;
+    }
+    public void addItem(OrderItem item) {
+        items.add(item);
+        item.setOrder(this);
+    }
+    @PrePersist
+    public void onCreate() {
+        LocalDateTime now = LocalDateTime.now();
+        createdAt = now;
+        updatedAt = now;
+    }
+
+    @PreUpdate
+    protected void onUpdate() {
+        updatedAt = LocalDateTime.now();
     }
 }
