@@ -1,7 +1,10 @@
 package com.retailx.orderservice.controller;
 
+import com.retailx.common.dto.ApiResponse;
 import com.retailx.orderservice.dto.CheckoutRequest;
+import com.retailx.orderservice.dto.InventoryReserveBatchResponse;
 import com.retailx.orderservice.dto.OrderResponse;
+import com.retailx.orderservice.dto.ReserveInventoryBatchRequest;
 import com.retailx.orderservice.service.OrderService;
 import jakarta.validation.Valid;
 import org.springframework.http.ResponseEntity;
@@ -21,4 +24,5 @@ public class OrderController {
         OrderResponse response=orderService.checkout(request,idempotencyKey);
         return ResponseEntity.ok(response);
     }
+
 }

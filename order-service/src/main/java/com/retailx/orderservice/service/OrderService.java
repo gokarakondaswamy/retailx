@@ -1,6 +1,8 @@
 package com.retailx.orderservice.service;
 
+import com.retailx.common.dto.ApiResponse;
 import com.retailx.common.enums.OrderStatus;
+import com.retailx.orderservice.client.InventoryServiceClient;
 import com.retailx.orderservice.client.ProductServiceClient;
 import com.retailx.orderservice.constants.OrderConstants;
 import com.retailx.orderservice.dto.*;
@@ -8,14 +10,17 @@ import com.retailx.orderservice.entity.Order;
 import com.retailx.orderservice.entity.OrderItem;
 import com.retailx.orderservice.entity.ShippingAddress;
 import com.retailx.orderservice.enums.OfferStatus;
+import com.retailx.orderservice.enums.ReservationStatus;
 import com.retailx.orderservice.exception.IdempotencyConflictException;
 import com.retailx.orderservice.exception.InvalidProductServiceResponseException;
 import com.retailx.orderservice.repository.OrderRepository;
 import com.retailx.orderservice.exception.DuplicateCheckoutOfferException;
+import feign.FeignException;
+import feign.RetryableException;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
-import java.time.LocalDateTime;
 import java.util.*;
 import java.util.stream.Collectors;
 
@@ -24,10 +29,14 @@ public class OrderService {
 
     private final OrderRepository orderRepository;
     private final ProductServiceClient productServiceClient;
+    private final InventoryServiceClient inventoryServiceClient;
+    private final OrderTransactionService orderTransactionService;
 
-    public OrderService(OrderRepository orderRepository,ProductServiceClient productServiceClient){
+    public OrderService(OrderRepository orderRepository,ProductServiceClient productServiceClient,InventoryServiceClient inventoryServiceClient,OrderTransactionService orderTransactionService){
         this.orderRepository=orderRepository;
         this.productServiceClient=productServiceClient;
+        this.inventoryServiceClient=inventoryServiceClient;
+        this.orderTransactionService=orderTransactionService;
     }
 
     public OrderResponse checkout(CheckoutRequest request,String idempotencyKey){
@@ -38,12 +47,8 @@ public class OrderService {
 
         if (order.isPresent()) {
             if (isSameRequest(order.get(), request)) {
-                return toOrderResponse(order.get());
+                return handleExistingOrder(order.get(),request);
             }
-
-            throw new IdempotencyConflictException(
-                    OrderConstants.IDEMPOTENCY_CONFLICT
-            );
         }
 
             Long customerId = request.getCustomerId();
@@ -101,7 +106,8 @@ public class OrderService {
 
         validateProductOffers(productOfferResponse.getOffers());
         buildOrderItems(newOrder,request,productOfferResponse.getOffers());
-        Order savedOrder =orderRepository.save(newOrder);
+        Order savedOrder = orderTransactionService.createPendingOrder(newOrder);
+        reserveInventory(savedOrder);
         return toOrderResponse(savedOrder);
 
     }
@@ -221,6 +227,124 @@ public class OrderService {
                         OrderConstants.INVALID_RESPONSE
                 );
             }
+        }
+    }
+
+    public  Order reserveInventory(Order savedOrder){
+        ReserveInventoryBatchRequest batchRequest=new ReserveInventoryBatchRequest();
+        List<ReserveInventoryRequest>inventoryList = new ArrayList<>();
+        for(OrderItem item:savedOrder.getItems()){
+            ReserveInventoryRequest inventory= new ReserveInventoryRequest();
+            inventory.setOfferId(item.getOfferId());
+            inventory.setQuantity(item.getQuantity());
+            inventoryList.add(inventory);
+        }
+        batchRequest.setOrderId(savedOrder.getOrderId());
+        batchRequest.setItems(inventoryList);
+        ApiResponse<InventoryReserveBatchResponse> response =null;
+        try{
+             response =  inventoryServiceClient.reserveInventoryBatchRequest(batchRequest);
+
+        }
+        catch (RetryableException e) {
+            return orderTransactionService.updateOrderStatus(
+                    savedOrder.getOrderId(),
+                    OrderStatus.INVENTORY_RESERVATION_UNKNOWN
+            );
+        }
+        catch(FeignException e){
+            if(HttpStatus.CONFLICT.value() == e.status()){
+                return orderTransactionService.updateOrderStatus(
+                        savedOrder.getOrderId(),
+                        OrderStatus.INVENTORY_FAILED
+                );
+            }
+            else if ( HttpStatus.INTERNAL_SERVER_ERROR.value()  == e.status()){
+                return orderTransactionService.updateOrderStatus(
+                        savedOrder.getOrderId(),
+                        OrderStatus.INVENTORY_RESERVATION_UNKNOWN
+                );
+            }
+            else {
+                return orderTransactionService.updateOrderStatus(
+                        savedOrder.getOrderId(),
+                        OrderStatus.INVENTORY_RESERVATION_UNKNOWN
+                );
+            }
+
+        }
+        if (response == null || response.getData() == null) {
+            return orderTransactionService.updateOrderStatus(
+                    savedOrder.getOrderId(),
+                    OrderStatus.INVENTORY_RESERVATION_UNKNOWN
+            );
+        }
+        Map<Long,InventoryReservationResponse> inventoryResponsetMap= response
+                .getData().getItems()
+                .stream()
+                .collect(Collectors.toMap(
+                        InventoryReservationResponse::getOfferId,
+                        item -> item));
+        vaildateReservationResponse(savedOrder ,inventoryResponsetMap);
+
+        if (!response.isSuccess()) {
+            return orderTransactionService.updateOrderStatus(
+                    savedOrder.getOrderId(),
+                    OrderStatus.INVENTORY_FAILED
+            );
+        }
+
+        if (response.getData().getOrderId() == null ||
+                !response.getData().getOrderId().equals(savedOrder.getOrderId())) {
+            return orderTransactionService.updateOrderStatus(
+                    savedOrder.getOrderId(),
+                    OrderStatus.INVENTORY_RESERVATION_UNKNOWN
+            );
+        }
+
+
+        return orderTransactionService.updateOrderStatus(
+                savedOrder.getOrderId(),
+                OrderStatus.INVENTORY_RESERVED
+        );
+
+    }
+    public void vaildateReservationResponse(Order order,Map<Long,InventoryReservationResponse>inventoryResponsetMap){
+
+        if(order.getItems().size() !=inventoryResponsetMap.size()){
+            throw  new DuplicateCheckoutOfferException(
+                    OrderConstants.INVALID_RESPONSE
+            );
+        }
+        for(OrderItem item : order.getItems()){
+           InventoryReservationResponse response= inventoryResponsetMap.get(item.getOfferId());
+           if(response.getOrderId() != order.getOrderId() || response.getOfferId() != item.getOfferId() || response.getStatus() != ReservationStatus.RESERVED){
+               throw  new DuplicateCheckoutOfferException(
+                       OrderConstants.INVALID_RESPONSE
+               );
+           }
+        }
+    }
+    private OrderResponse handleExistingOrder(
+            Order existingOrder,
+            CheckoutRequest request) {
+        switch (existingOrder.getStatus()) {
+            case CONFIRMED:
+                return toOrderResponse(existingOrder);
+
+
+            case INVENTORY_FAILED:
+                return toOrderResponse(existingOrder);
+
+            case PENDING:
+                return toOrderResponse(reserveInventory(existingOrder));
+            case INVENTORY_RESERVATION_UNKNOWN:
+                return toOrderResponse(reserveInventory(existingOrder));
+
+            default:
+                throw  new IdempotencyConflictException(
+                        OrderConstants.IDEMPOTENCY_CONFLICT
+                ) ;
         }
     }
 }
